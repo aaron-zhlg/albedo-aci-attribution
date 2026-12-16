@@ -8,29 +8,86 @@ internal variability.
 **Core question:** can these contributions be separated with observations — or can one of
 them (in particular ACI from recent emission cuts) be shown to dominate?
 
+## How to start
+
+Everything runs on Google: the code on **Colab**, the data on **Google Drive**. Nothing is stored on your computer.
+
+You need a Google account with free Drive space, and two free data accounts.
+
+**1. Create the data accounts** (once)
+
+- **NASA Earthdata:** register at https://urs.earthdata.nasa.gov. Under *Applications → Authorized Apps*, approve **LAADS Web**, **NASA GESDISC DATA ARCHIVE** and **ASDC**.
+- **Copernicus CDS:** register at https://cds.climate.copernicus.eu and copy the API key from your profile page. Accept the licences at the bottom of the *Download* tab of these datasets:
+  [ERA5 monthly, single levels](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-monthly-means?tab=download),
+  [ERA5 monthly, pressure levels](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels-monthly-means?tab=download),
+  [CLARA-A3 clouds](https://cds.climate.copernicus.eu/datasets/satellite-cloud-properties?tab=download), and for topic 4 also
+  [ERA5 daily, single levels](https://cds.climate.copernicus.eu/datasets/derived-era5-single-levels-daily-statistics?tab=download) and
+  [ERA5 daily, pressure levels](https://cds.climate.copernicus.eu/datasets/derived-era5-pressure-levels-daily-statistics?tab=download).
+
+**2. Open the download notebook**
+
+Go to https://colab.research.google.com → *GitHub* tab → tick *Include private repos* and sign in → choose this repository → `colab/1_download_data.ipynb`.
+If that does not work, download the file from GitHub and use Colab's *Upload* tab instead.
+
+**3. Add your passwords to Colab** (once)
+
+Click the key icon (*Secrets*) on the left. Add these names with your values, and switch on *Notebook access* for each:
+
+```
+EARTHDATA_USERNAME
+EARTHDATA_PASSWORD
+CDSAPI_KEY
+```
+
+**4. Run it**
+
+Choose *Runtime → Run all* and allow access to Drive. `TOPIC` starts as `china`, the smaller topic.
+
+**If Colab disconnects, choose *Run all* again.** Finished files are skipped; only the piece that was running is repeated. The table at the top shows how much is left.
+
+**5. Run the experiments**
+
+When the download is complete, open `colab/2_run_experiments.ipynb` the same way and choose *Run all*. Tables and figures appear in the notebook and are saved in `My Drive/albedo-aci/results/`.
+
+### What to expect
+
+| | Topic 3 (`china`) | Topic 4 (`aci`) |
+| --- | --- | --- |
+| Raw data passing through Colab | about 170 GB | about 2.7 TB |
+| Kept on Drive | a small fraction: only the needed variables, on a common grid | the same, mostly daily files |
+| Colab sessions | several | many |
+
+- Raw sizes are estimates. Raw files are deleted as soon as they are reduced, so they never reach Drive.
+- Free Colab sessions last at most 12 hours. Colab Pro+ allows up to 24 hours and keeps running with the browser closed.
+- The Copernicus server handles one request at a time per user, so the ERA5 and CLARA steps can wait in a queue.
+
+## Topics
+
+| Folder | Question | Proposal |
+| --- | --- | --- |
+| [`china-clean-air-clouds/`](china-clean-air-clouds/) | Topic 3: did China's SO₂ rise and fall leave a fingerprint on NW Pacific clouds? | [doc](https://claude.ai/artifact/E6Q8dDAVfjaFwty1NUsCeS) |
+| [`aci-decomposition/`](aci-decomposition/) | Topic 4: which part of ACI (Twomey, cloud water or cover) sets the albedo response? | [doc](https://claude.ai/artifact/QMCKtt1zFbY3uVimQuoB4c) |
+
 ## Status
 
 | Stage | Status |
 | --- | --- |
-| 1. Literature review | Done (Oct 2026) — [`literature/review.md`](literature/review.md) |
-| 2. Pick a research direction | Done (Nov 2026) — two topics selected from [`proposals.md`](proposals.md) after expert feedback |
-| 3. Data preparation | Ready to run — Docker environment and download scripts in each topic folder |
-| 4. Analysis | Not started |
-
-## Topics
-
-Each topic is self-contained (own Docker image, data scripts and README) and can be committed separately.
-
-| Folder | Question | Data | Proposal |
-| --- | --- | --- | --- |
-| [`china-clean-air-clouds/`](china-clean-air-clouds/) | Did China's SO₂ rise and fall leave a fingerprint on NW Pacific clouds? | ~0.4 TB | [doc](https://claude.ai/artifact/E6Q8dDAVfjaFwty1NUsCeS) |
-| [`aci-decomposition/`](aci-decomposition/) | Which part of ACI — Twomey, cloud water or cover — sets the albedo response? | ~3.5–4 TB | [doc](https://claude.ai/artifact/QMCKtt1zFbY3uVimQuoB4c) |
+| Literature review | Done: [`literature/review.md`](literature/review.md) |
+| Choice of topics | Done: two selected from [`proposals.md`](proposals.md) |
+| Download script | Written; resuming after a forced stop was tested. Trial of every dataset on real files in progress; not yet run on Colab |
+| Experiment scripts | Written; recover the known answers on synthetic data. **No scientific results yet** |
 
 ## Layout
 
 ```
-china-clean-air-clouds/   topic: China emission cuts and NW Pacific clouds (Docker + data scripts)
-aci-decomposition/        topic: Twomey vs cloud-water vs cloud-cover decomposition (Docker + data scripts)
+colab/
+  1_download_data.ipynb     start here: downloads the data to Drive
+  2_run_experiments.ipynb   runs both experiments on the data in Drive
+  download_data.py          the download script (resumable)
+  albedo_data.py            reads the stored data; statistics shared by both topics
+  build_notebooks.py        rebuilds the notebooks after a script changes
+china-clean-air-clouds/     topic 3: run_china.py
+aci-decomposition/          topic 4: run_aci.py
 proposals.md       candidate research topics (for expert review)
 literature/
   review.md        literature review (English), with references table
