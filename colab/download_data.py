@@ -12,10 +12,13 @@ skips it. An interruption therefore costs at most the unit that was running.
 Credentials come from the environment: EARTHDATA_USERNAME, EARTHDATA_PASSWORD, CDSAPI_KEY.
 """
 import argparse
-import calendar
+import hashlib
+import json
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,7 +26,6 @@ import time
 import traceback
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -61,14 +63,9 @@ MODIS_VARS = {
 MERRA2_VARS = ["SO4CMASS", "SO4SMASS", "SUEXTTAU", "TOTEXTTAU", "DUEXTTAU", "SSEXTTAU"]
 EBAF_VARS = ["toa_sw_all_mon", "toa_sw_clr_c_mon", "toa_lw_all_mon", "toa_net_all_mon", "solar_mon",
              "toa_cre_sw_mon", "cldarea_total_daynight_mon"]
-ERA5_SINGLE = {"sst": "sea_surface_temperature", "t2m": "2m_temperature", "d2m": "2m_dewpoint_temperature",
+ERA5_SINGLE = {"sst": "sea_surface_temperature", "t2m": "2m_temperature",
                "sp": "surface_pressure", "u10": "10m_u_component_of_wind", "v10": "10m_v_component_of_wind"}
 ERA5_PRESSURE = {"t": "temperature", "r": "relative_humidity", "w": "vertical_velocity"}
-
-
-# The public ERA5 copy has no valid 2 m dewpoint, so daily data derive it from 1000 hPa humidity.
-# Both daily sources use the same derivation, which avoids a jump where one takes over from the other.
-ERA5_DAILY_SINGLE = {k: v for k, v in ERA5_SINGLE.items() if k != "d2m"}
 
 
 class FatalForDataset(Exception):
@@ -148,33 +145,47 @@ def earthdata_session():
     return _local.session
 
 
-def fetch(url, dest: Path, earthdata=False, tries=5):
-    """Download one file; retry on network errors; never leave a partial file under its final name."""
+def fetch(url, dest: Path, earthdata=False, tries=6):
+    """Download one file, continuing where a dropped connection left off.
+
+    It gives up after several tries in a row without progress, and never leaves a partial file
+    under its final name.
+    """
     part = dest.with_name(dest.name + ".part")
-    for attempt in range(tries):
+    part.unlink(missing_ok=True)
+    failures = 0
+    while True:
+        have = part.stat().st_size if part.exists() else 0
         try:
             session = earthdata_session() if earthdata else requests
-            with session.get(url, stream=True, timeout=(30, 180)) as r:
+            # identity: sizes and offsets must refer to the stored bytes
+            headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={have}-"} if have else {})
+            with session.get(url, stream=True, timeout=(30, 180), headers=headers) as r:
                 if r.status_code in (401, 403):
                     raise FatalForDataset(f"access refused ({r.status_code}) for {url}")
+                if r.status_code == 416:  # the server does not accept this offset: start over
+                    part.unlink()
                 r.raise_for_status()
                 if earthdata and "text/html" in r.headers.get("Content-Type", ""):
                     raise FatalForDataset(f"got a login page instead of data for {url}; "
                                           "authorise the application in your Earthdata profile")
-                with open(part, "wb") as f:
+                resumed = r.status_code == 206
+                size = int(r.headers.get("Content-Length") or 0) + (have if resumed else 0)
+                with open(part, "ab" if resumed else "wb") as f:
                     for block in r.iter_content(1 << 20):
                         f.write(block)
-                size = r.headers.get("Content-Length")
-                if size and "Content-Encoding" not in r.headers and int(size) != part.stat().st_size:
+                if r.headers.get("Content-Length") and size != part.stat().st_size:
                     raise OSError("truncated download")
             part.rename(dest)
             return dest
         except (requests.RequestException, OSError) as e:
-            part.unlink(missing_ok=True)
-            if attempt == tries - 1:
+            now = part.stat().st_size if part.exists() else 0
+            failures = 0 if now > have else failures + 1
+            if failures == tries:
+                part.unlink(missing_ok=True)
                 raise
-            print(f"    retry {attempt + 1} for {dest.name}: {type(e).__name__}", flush=True)
-            time.sleep(5 * 2 ** attempt)
+            print(f"    connection lost for {dest.name} at {now / 1e6:.0f} MB: {type(e).__name__}", flush=True)
+            time.sleep(5 * 2 ** failures)
 
 
 def fetch_and_reduce(urls, reduce, work: Path, threads, earthdata=True):
@@ -377,25 +388,71 @@ def make_ebaf(period, work, args):
     return d.rename({v: v.removesuffix("_mon") for v in d.data_vars})
 
 
-def cds_retrieve(dataset, request, work: Path):
-    """One CDS request (they must run one after another); returns the NetCDF files it produced."""
-    import cdsapi
+def cds_call(method, path, **kw):
+    """One call to the CDS API, retried on network and server errors."""
     if not os.environ.get("CDSAPI_KEY"):
         raise FatalForDataset("CDSAPI_KEY is not set")
-    target = work / "cds.download"
     for attempt in range(6):
         try:
-            client = cdsapi.Client(url=os.environ.get("CDSAPI_URL", CDS_URL), key=os.environ["CDSAPI_KEY"],
-                                   quiet=True, progress=False)
-            client.retrieve(dataset, request, str(target))
-            break
-        except Exception as e:
-            if re.search("licen[cs]e|authenti|401", str(e), re.I):
-                raise FatalForDataset(f"{dataset}: {str(e)[:400]}") from e
-            if attempt == 5:
-                raise
-            print(f"    CDS retry {attempt + 1}: {str(e).splitlines()[-1][:120]}", flush=True)
-            time.sleep(60 * (attempt + 1))
+            r = requests.request(method, f"{os.environ.get('CDSAPI_URL') or CDS_URL}/retrieve/v1/{path}",
+                                 headers={"PRIVATE-TOKEN": os.environ["CDSAPI_KEY"]}, timeout=120, **kw)
+            if r.status_code < 500 and r.status_code != 429:
+                return r
+            error = f"server error {r.status_code}"
+        except requests.RequestException as e:
+            error = type(e).__name__
+        time.sleep(10 * 2 ** attempt)
+    raise OSError(f"CDS not reachable: {error}")
+
+
+def cds_submit(dataset, request):
+    r = cds_call("POST", f"processes/{dataset}/execution", json={"inputs": request})
+    if r.status_code in (401, 403):
+        raise FatalForDataset(f"{dataset}: {r.text[:500]}")
+    r.raise_for_status()
+    return r.json()["jobID"]
+
+
+def cds_retrieve(dataset, request, work: Path, data_dir: Path):
+    """Run one CDS request and return the NetCDF files it produced.
+
+    The job number is kept on Drive, so a new session keeps the place in the queue.
+    """
+    key = hashlib.sha1(json.dumps([dataset, request], sort_keys=True).encode()).hexdigest()[:16]
+    note = data_dir / "cds_jobs" / key
+    note.parent.mkdir(parents=True, exist_ok=True)
+    job = note.read_text().strip() if note.exists() else ""
+    rejected, began, told = 0, time.time(), 0
+    while True:
+        if not job:
+            job = cds_submit(dataset, request)
+            note.write_text(job)
+        r = cds_call("GET", f"jobs/{job}")
+        state = r.json().get("status") if r.ok else "expired"
+        if state == "successful":
+            r = cds_call("GET", f"jobs/{job}/results")
+            if r.ok:
+                break
+            state = "expired"
+        if state in ("accepted", "running"):
+            if time.time() - began > told + 900:
+                told = time.time() - began
+                print(f"    {dataset}: {state}, waiting for {told / 60:.0f} min", flush=True)
+            time.sleep(20)
+            continue
+        reason = "" if state == "expired" else cds_call("GET", f"jobs/{job}/results").json().get("traceback", "")
+        note.unlink(missing_ok=True)
+        job = ""
+        if state == "failed":
+            raise RuntimeError(f"CDS could not process the request: {reason[-300:]}")
+        rejected += 1  # rejected because the server's queue is full, or the result has expired
+        if rejected > 20:
+            raise RuntimeError(f"CDS job {state} {rejected} times: {reason[-200:]}")
+        if state != "expired":
+            print(f"    {dataset}: {state}, trying again in 5 min ({reason.strip()[:90]})", flush=True)
+            time.sleep(300)
+    target = fetch(r.json()["asset"]["value"]["href"], work / "cds.download")
+    note.unlink(missing_ok=True)
     folder = Path(tempfile.mkdtemp(dir=work))
     if zipfile.is_zipfile(target):
         with zipfile.ZipFile(target) as z:
@@ -408,7 +465,7 @@ def cds_retrieve(dataset, request, work: Path):
 
 def check_complete(ds):
     """Refuse to store a reanalysis file in which a variable is missing or empty."""
-    need_vars = [*ERA5_SINGLE, *(f"{k}700" for k in ERA5_PRESSURE)]
+    need_vars = [*ERA5_SINGLE, "d2m", *(f"{k}700" for k in ERA5_PRESSURE)]
     bad = [v for v in need_vars if v not in ds or not np.isfinite(ds[v]).any("time").any()]
     if bad:
         raise ValueError(f"variables missing or empty: {bad}")
@@ -424,7 +481,7 @@ def standard_era5(paths):
                                             ("pressure_level", "level")) if a in d.dims})
             lat, lon = d.lat.values, d.lon.values
             for v in d.data_vars:
-                if v not in ("sst", "t2m", "d2m", "sp", "u10", "v10", "t", "r", "w", "q"):
+                if v not in ("sst", "t2m", "sp", "u10", "v10", "t", "r", "w", "q"):
                     continue
                 a = d[v]
                 if "level" in a.dims:
@@ -436,59 +493,71 @@ def standard_era5(paths):
                      for k, (t, a) in out.items()])
 
 
-def make_era5_monthly(period, work, args):
-    base = dict(product_type=["monthly_averaged_reanalysis"], year=[str(period.start.year)],
-                month=[f"{m:02d}" for m in range(1, 13)], time=["00:00"], data_format="netcdf",
-                download_format="unarchived")
-    files = cds_retrieve("reanalysis-era5-single-levels-monthly-means",
-                         {**base, "variable": list(ERA5_SINGLE.values())}, work)
-    files += cds_retrieve("reanalysis-era5-pressure-levels-monthly-means",
-                          {**base, "variable": list(ERA5_PRESSURE.values()), "pressure_level": ["700", "850"]}, work)
-    return check_complete(standard_era5(files))
-
-
 def add_dewpoint(ds):
-    """2 m dewpoint (K) over the ocean, taking the 1000 hPa specific humidity as that of surface air."""
+    """2 m dewpoint (K) over the ocean, taking the 1000 hPa specific humidity as that of surface air.
+
+    The public ERA5 copy has no valid 2 m dewpoint. Both sources use this derivation, which avoids
+    a jump where one takes over from the other.
+    """
     q = ds.q1000.clip(1e-6)
     e = q * ds.sp / 100 / (0.622 + 0.378 * q)  # vapour pressure, hPa
     x = np.log(e / 6.112)
     ds["d2m"] = np.minimum(243.5 * x / (17.67 - x) + 273.15, ds.t2m).astype("f4")
-    return ds.drop_vars("q1000")
+    return check_complete(ds.drop_vars("q1000"))
+
+
+def era5_public(year, month):
+    """Daily means of one month from the public copy on Google Cloud: no queue, no account."""
+    z = xr.open_zarr(ERA5_ZARR, storage_options={"token": "anon"}, chunks=None).sel(time=f"{year}-{month:02d}")
+    jobs = {k: z[v] for k, v in ERA5_SINGLE.items()}
+    jobs |= {f"{k}700": z[v].sel(level=700) for k, v in ERA5_PRESSURE.items()}
+    jobs["q1000"] = z["specific_humidity"].sel(level=1000)
+
+    def load(item):
+        name, a = item
+        a = a.transpose("time", "latitude", "longitude").load().resample(time="1D").mean(skipna=False)
+        return name, a.time.values, to_1deg(a.values, a.latitude.values, a.longitude.values)
+
+    with ThreadPoolExecutor(5) as pool:
+        parts = list(pool.map(load, jobs.items()))
+    ds = xr.Dataset({n: (("time", "lat", "lon"), a) for n, _, a in parts},
+                    {"time": parts[0][1], "lat": LAT, "lon": LON})
+    if float(ds.r700.max()) < 5:  # stored as a fraction there, percent on the CDS
+        ds["r700"] = ds.r700 * 100
+    return ds
+
+
+def era5_cds(products, request, work, args):
+    files = cds_retrieve(products[0], {**request, "variable": list(ERA5_SINGLE.values())}, work, args.data_dir)
+    for variables, level in ((list(ERA5_PRESSURE.values()), "700"), (["specific_humidity"], "1000")):
+        files += cds_retrieve(products[1], {**request, "variable": variables, "pressure_level": [level]}, work, args.data_dir)
+    return add_dewpoint(standard_era5(files))
+
+
+def make_era5_monthly(period, work, args):
+    year = period.start.year
+    if year <= ERA5_ZARR_LAST_YEAR:
+        months = []
+        for m in range(1, 13):
+            d = era5_public(year, m).mean("time", skipna=False)
+            months.append(d.expand_dims(time=[pd.Timestamp(year, m, 1)]))
+        return add_dewpoint(xr.concat(months, "time").astype("f4"))
+    request = dict(product_type=["monthly_averaged_reanalysis"], year=[str(year)],
+                   month=[f"{m:02d}" for m in range(1, 13)], time=["00:00"], data_format="netcdf",
+                   download_format="unarchived")
+    return era5_cds(("reanalysis-era5-single-levels-monthly-means", "reanalysis-era5-pressure-levels-monthly-means"),
+                    request, work, args)
 
 
 def make_era5_daily(period, work, args):
     year, month = period.start.year, period.start.month
-    if year <= ERA5_ZARR_LAST_YEAR:  # public copy on Google Cloud: no queue, no account
-        z = xr.open_zarr(ERA5_ZARR, storage_options={"token": "anon"}, chunks=None)
-        z = z.sel(time=f"{year}-{month:02d}")
-        jobs = {k: z[v] for k, v in ERA5_DAILY_SINGLE.items()}
-        jobs |= {f"{k}700": z[v].sel(level=700) for k, v in ERA5_PRESSURE.items()}
-        jobs["q1000"] = z["specific_humidity"].sel(level=1000)
-
-        def load(item):
-            name, a = item
-            a = a.transpose("time", "latitude", "longitude").load()
-            lat, lon = a.latitude.values, a.longitude.values
-            return name, a.resample(time="1D").mean().time.values, to_1deg(
-                a.resample(time="1D").mean(skipna=False).values, lat, lon)
-
-        with ThreadPoolExecutor(5) as pool:
-            parts = list(pool.map(load, jobs.items()))
-        ds = xr.Dataset({n: (("time", "lat", "lon"), a) for n, _, a in parts},
-                        {"time": parts[0][1], "lat": LAT, "lon": LON})
-        if "r700" in ds and float(ds.r700.max()) < 5:  # stored as a fraction there, percent on the CDS
-            ds["r700"] = ds.r700 * 100
-        return check_complete(add_dewpoint(ds))
-    base = dict(product_type="reanalysis", year=str(year), month=[f"{month:02d}"],
-                day=[f"{d:02d}" for d in range(1, period.days + 1)], daily_statistic="daily_mean",
-                time_zone="utc+00:00", frequency="6_hourly")
-    files = cds_retrieve("derived-era5-single-levels-daily-statistics",
-                         {**base, "variable": list(ERA5_DAILY_SINGLE.values())}, work)
-    files += cds_retrieve("derived-era5-pressure-levels-daily-statistics",
-                          {**base, "variable": list(ERA5_PRESSURE.values()), "pressure_level": ["700"]}, work)
-    files += cds_retrieve("derived-era5-pressure-levels-daily-statistics",
-                          {**base, "variable": ["specific_humidity"], "pressure_level": ["1000"]}, work)
-    return check_complete(add_dewpoint(standard_era5(files)))
+    if year <= ERA5_ZARR_LAST_YEAR:
+        return add_dewpoint(era5_public(year, month))
+    request = dict(product_type="reanalysis", year=str(year), month=[f"{month:02d}"],
+                   day=[f"{d:02d}" for d in range(1, period.days + 1)], daily_statistic="daily_mean",
+                   time_zone="utc+00:00", frequency="6_hourly")
+    return era5_cds(("derived-era5-single-levels-daily-statistics", "derived-era5-pressure-levels-daily-statistics"),
+                    request, work, args)
 
 
 def make_clara(period, work, args):
@@ -498,7 +567,7 @@ def make_clara(period, work, args):
         product_family="clara_a3", origin="eumetsat",
         variable=["cloud_fraction", "cloud_physical_properties_of_the_liquid_phase"],
         climate_data_record_type=f"{kind}_climate_data_record", time_aggregation="monthly_mean",
-        year=[str(year)], month=[f"{m:02d}" for m in range(1, 13)], day=["01"]), work)
+        year=[str(year)], month=[f"{m:02d}" for m in range(1, 13)], day=["01"]), work, args.data_dir)
     # native units -> %, g m-2, 1, micron, cm-3
     wanted = {"cfc": ("cf", 1), "cfc_day": ("cf_day", 1), "cfc_low": ("cf_low", 1), "lwp": ("lwp", 1e3),
               "lwp_allsky": ("lwp_allsky", 1e3), "cot_liq": ("cot", 1), "cre_liq": ("re", 1e6),
@@ -555,8 +624,10 @@ def make_modis_nd(period, work, args):
     need(files, period, "day")
 
     def read(path):
-        with xr.open_dataset(path, decode_times=False) as d:  # one variable has unparsable units
-            return {a: d[b].isel(time=0).transpose("lat", "lon").values.astype("f4")
+        # The latitudes in these files are labelled south to north, but the data run north to south:
+        # only when flipped do they match MODIS and CLARA. One variable also has unparsable time units.
+        with xr.open_dataset(path, decode_times=False) as d:
+            return {a: d[b].isel(time=0).transpose("lat", "lon").values[::-1].astype("f4")
                     for a, b in (("nd", "Nd_G18"), ("n", "Num_G18"), ("nd_all", "Nd_all"), ("n_all", "Num_all"))}
 
     return grid_dataset(fetch_and_reduce(files.values(), read, work, args.threads, earthdata=False), list(files))
@@ -645,7 +716,7 @@ DATASETS = {
     "pdo": (make_pdo, "all", None, None, "china aci", 0.001),
     "ceds": (make_ceds, "all", None, None, "china aci", 0.05),
     "ceres_ebaf": (make_ebaf, "all", None, None, "china", 2),
-    "era5_monthly": (make_era5_monthly, "year", "1980-01", None, "china aci", 0.3),
+    "era5_monthly": (make_era5_monthly, "year", "1980-01", None, "china aci", 16),
     "clara": (make_clara, "year", "1980-01", None, "china aci", 0.45),
     "merra2": (make_merra2, "year", "1980-01", None, "china", 0.75),
     "modis_aqua_monthly": (make_modis_monthly("MYD08_M3"), "year", "2002-07", None, "china", 4.4),
@@ -653,11 +724,15 @@ DATASETS = {
     "omi_no2": (make_omi("OMNO2d"), "year", "2004-10", None, "aci", 4.3),
     "omi_so2": (make_omi("OMSO2e"), "year", "2004-10", None, "", 1.2),
     "modis_nd": (make_modis_nd, "month", "2002-07", "2020-12", "", 0.27),
-    "era5_daily": (make_era5_daily, "month", "2002-07", None, "aci", 0.5),
+    "era5_daily": (make_era5_daily, "month", "2002-07", None, "aci", 1.4),
     "modis_daily": (make_modis_daily, "month", "2002-07", None, "aci", 5.5),
     "ceres_daily": (make_ceres_daily, "month", "2002-07", None, "aci", 0.9),
     "shipping_l2": (make_shipping, "month", "2017-01", "2023-12", "aci", 9),
 }
+
+
+# The Copernicus queue can take hours, so these run in processes of their own beside the rest.
+SLOW_LANES = [["era5_monthly", "era5_daily"], ["clara"]]
 
 
 def units(name, start, end):
@@ -710,6 +785,24 @@ def main():
         return status(args.data_dir, names, args.start, args.end)
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
+    slow = [[n for n in lane if n in names] for lane in SLOW_LANES]
+    lanes = [lane for lane in [[n for n in names if not any(n in s for s in slow)], *slow] if lane]
+    if len(lanes) > 1:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that the lanes are stopped too
+        children = [subprocess.Popen([sys.executable, "-u", __file__, "--data-dir", str(args.data_dir), "--only", ",".join(lane),
+                                      "--start", args.start, "--end", args.end, "--threads", str(args.threads),
+                                      "--work-dir", str(args.work_dir / lane[0])]) for lane in lanes]
+        try:
+            codes = [c.wait() for c in children]
+        except BaseException:
+            for c in children:
+                c.terminate()
+            raise
+        if any(codes):
+            sys.exit("\nSome files failed (listed above). Run the same command again to retry them.")
+        print("\nAll requested data is in place.")
+        return
+
     failed = []
     for name in names:
         todo = [u for u in units(name, args.start, args.end) if not output(args.data_dir, name, u).exists()]
@@ -739,9 +832,9 @@ def main():
                 failed.append(f"{name} {period.label}")
     shutil.rmtree(args.work_dir, ignore_errors=True)
     if failed:
-        print(f"\n{len(failed)} failed: {', '.join(failed[:20])}\nRun the same command again to retry them.")
+        print(f"\n{len(failed)} failed: {', '.join(failed[:20])}. Run the same command again to retry them.")
         sys.exit(1)
-    print("\nAll requested data is in place.")
+    print(f"== finished: {', '.join(names)}", flush=True)
 
 
 if __name__ == "__main__":

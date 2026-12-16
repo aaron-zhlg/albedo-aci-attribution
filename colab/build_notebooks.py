@@ -53,7 +53,7 @@ TOPIC = "china"  # @param ["china", "aci", "all"]
 # china: topic 3, start here.   aci: topic 4, several TB of raw downloads.
 """),
     cell("code", """
-%pip install -q earthaccess cdsapi pyhdf netCDF4 h5netcdf zarr gcsfs
+%pip install -q earthaccess pyhdf netCDF4 h5netcdf zarr gcsfs
 
 import os
 from google.colab import userdata

@@ -53,13 +53,14 @@ When the download is complete, open `colab/2_run_experiments.ipynb` the same way
 
 | | Topic 3 (`china`) | Topic 4 (`aci`) |
 | --- | --- | --- |
-| Raw data passing through Colab | about 170 GB | about 2.7 TB |
-| Kept on Drive | a small fraction: only the needed variables, on a common grid | the same, mostly daily files |
-| Colab sessions | several | many |
+| Downloaded from NASA and Copernicus | about 160 GB | about 2.6 TB |
+| Read from a public ERA5 copy on Google Cloud | about 700 GB | about 1 TB |
+| Kept on Drive | a few GB | a few tens of GB |
 
-- Raw sizes are estimates. Raw files are deleted as soon as they are reduced, so they never reach Drive.
+- These are estimates. Raw files are deleted as soon as they are reduced, so they never reach Drive.
+- Expect several Colab sessions for topic 3 and many for topic 4. Speed on Colab has not been measured yet.
 - Free Colab sessions last at most 12 hours. Colab Pro+ allows up to 24 hours and keeps running with the browser closed.
-- The Copernicus server handles one request at a time per user, so the ERA5 and CLARA steps can wait in a queue.
+- ERA5 for 2023 and 2024 and all CLARA data come from the Copernicus queue, where a request can wait from minutes to hours. The other datasets download at the same time, and a new session keeps your place in the queue.
 
 ## Topics
 

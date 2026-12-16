@@ -23,7 +23,7 @@ Results are written to `My Drive/albedo-aci/results/china/`.
 | Dataset | Use | Period |
 | --- | --- | --- |
 | CLARA-A3 (AVHRR) | Cloud properties, the only record that covers the growth phase | 1980–2024 |
-| ERA5 monthly | Sea surface temperature and meteorology | 1980–2024 |
+| ERA5 monthly | Sea surface temperature and meteorology. Public copy on Google Cloud to 2022, Copernicus CDS from 2023 | 1980–2024 |
 | CEDS | SO₂ and NOx emissions by country | to 2022 |
 | PDO index (NOAA) | Pacific decadal variability | to 2024 |
 | MODIS Aqua monthly | Satellite cross-check | 2002–2024 |
