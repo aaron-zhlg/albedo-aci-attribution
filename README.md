@@ -75,7 +75,7 @@ When the download is complete, open `colab/2_run_experiments.ipynb` the same way
 | --- | --- |
 | Literature review | Done: [`literature/review.md`](literature/review.md) |
 | Choice of topics | Done: two selected from [`proposals.md`](proposals.md) |
-| Download script | Written; resuming after a forced stop was tested. Trial of every dataset on real files in progress; not yet run on Colab |
+| Download script | Tried on real files for every dataset, with values checked, except ERA5 for 2023–2024, whose request is still in the Copernicus queue. Resuming after a forced stop was tested. Not yet run on Colab |
 | Experiment scripts | Written; recover the known answers on synthetic data. **No scientific results yet** |
 
 ## Layout
