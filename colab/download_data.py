@@ -493,6 +493,18 @@ def standard_era5(paths):
                      for k, (t, a) in out.items()])
 
 
+def humidity_over_water(r, t):
+    """Convert ERA5 relative humidity to the definition used in the public copy.
+
+    The CDS gives it relative to ice below -23 C and to a mix of ice and water up to 0 C; the public
+    copy always uses water. Without this, high latitudes jump by up to 27 points in 2023.
+    """
+    water = np.exp(17.502 * (t - 273.16) / (t - 32.19))
+    ice = np.exp(22.587 * (t - 273.16) / (t + 0.7))
+    part = ((t - 250.16) / 23).clip(0, 1) ** 2
+    return (r * (part * water + (1 - part) * ice) / water).astype("f4")
+
+
 def add_dewpoint(ds):
     """2 m dewpoint (K) over the ocean, taking the 1000 hPa specific humidity as that of surface air.
 
@@ -531,7 +543,9 @@ def era5_cds(products, request, work, args):
     files = cds_retrieve(products[0], {**request, "variable": list(ERA5_SINGLE.values())}, work, args.data_dir)
     for variables, level in ((list(ERA5_PRESSURE.values()), "700"), (["specific_humidity"], "1000")):
         files += cds_retrieve(products[1], {**request, "variable": variables, "pressure_level": [level]}, work, args.data_dir)
-    return add_dewpoint(standard_era5(files))
+    ds = standard_era5(files)
+    ds["r700"] = humidity_over_water(ds.r700, ds.t700)
+    return add_dewpoint(ds)
 
 
 def make_era5_monthly(period, work, args):

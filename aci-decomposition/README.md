@@ -35,5 +35,5 @@ The published droplet-number record (Gryspeerdt et al. 2022, to 2020) is optiona
 - **Check the shipping lane.** `LANE` in `run_aci.py` is an approximate straight line. Compare it with the NO₂ track in `shipping_lane.png` and adjust it if they do not match.
 - **Orbit drift.** Aqua's overpass time drifts after about 2022, which can create false trends in A. Repeat the analysis without the last years.
 - **Droplet number** is computed from optical thickness and droplet size of single-layer liquid clouds, assuming adiabatic clouds. In A it is computed from 1° daily means, which is less exact than from pixels.
-- **ERA5 daily changes source in 2023,** from a 1° copy to the 0.25° original averaged to 1°.
+- **ERA5 daily changes source in 2023,** from a 1° copy to the 0.25° original averaged to 1°. Humidity is converted to the same definition. The queue for these 24 months is slow: in a test, one month took more than a day. A and B can be run on the data that is there.
 - The albedo terms use one mean cloud state for all regions, so compare the shares of the terms rather than the absolute W m⁻².

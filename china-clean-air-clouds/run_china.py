@@ -47,7 +47,7 @@ def prepare(data_dir):
         d = pd.read_csv(cache, parse_dates=["time"]).set_index(["box", "time"])
         return {b: d.loc[b] for b in d.index.levels[0]}
     era5 = ad.add_factors(ad.load(data_dir, "era5_monthly"))
-    ocean = np.isfinite(era5.sst).mean("time") > 0.9
+    ocean = np.isfinite(era5.sst).all("time")  # the two ERA5 sources differ at some coasts
     sets = {"": era5[ad.CCF], "clara_": ad.load(data_dir, "clara", list(CLOUD) + ["cf"])}
     for prefix, name, variables in (("merra2_", "merra2", ["SO4CMASS", "SUEXTTAU", "TOTEXTTAU"]),
                                     ("modis_", "modis_aqua_monthly", ["cot", "re", "lwp", "cf", "cf_liq"]),

@@ -60,7 +60,7 @@ When the download is complete, open `colab/2_run_experiments.ipynb` the same way
 - These are estimates. Raw files are deleted as soon as they are reduced, so they never reach Drive.
 - Expect several Colab sessions for topic 3 and many for topic 4. Speed on Colab has not been measured yet.
 - Free Colab sessions last at most 12 hours. Colab Pro+ allows up to 24 hours and keeps running with the browser closed.
-- ERA5 for 2023 and 2024 and all CLARA data come from the Copernicus queue, where a request can wait from minutes to hours. The other datasets download at the same time, and a new session keeps your place in the queue.
+- ERA5 for 2023 and 2024 and all CLARA data come from the Copernicus queue, where a request can wait from minutes to more than a day. The other datasets download at the same time, and a new session keeps your place in the queue.
 
 ## Topics
 
@@ -75,7 +75,7 @@ When the download is complete, open `colab/2_run_experiments.ipynb` the same way
 | --- | --- |
 | Literature review | Done: [`literature/review.md`](literature/review.md) |
 | Choice of topics | Done: two selected from [`proposals.md`](proposals.md) |
-| Download script | Tried on real files for every dataset, with values checked, except ERA5 for 2023–2024, whose request is still in the Copernicus queue. Resuming after a forced stop was tested. Not yet run on Colab |
+| Download script | Tried on real files for every dataset, with values checked. Resuming after a forced stop was tested. Not yet run on Colab |
 | Experiment scripts | Written; recover the known answers on synthetic data. **No scientific results yet** |
 
 ## Layout

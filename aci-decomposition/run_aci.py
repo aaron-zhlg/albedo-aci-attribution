@@ -47,6 +47,10 @@ def monthly_boxes(data_dir, out):
     cache.mkdir(parents=True, exist_ok=True)
     era = {f.stem[-6:]: f for f in ad.files(data_dir, "era5_daily")}
     ceres = {f.stem[-6:]: f for f in Path(data_dir, "ceres_daily").glob("*.nc")}
+    sea = True
+    for f in (min(era.values()), max(era.values())):  # the two ERA5 sources differ at some coasts
+        with xr.open_dataset(f) as e:
+            sea = sea & np.isfinite(e.sst.sel(lat=slice(-60, 60))).any("time").load()
     parts = []
     for f in ad.files(data_dir, "modis_daily"):
         month = f.stem[-6:]
@@ -57,7 +61,7 @@ def monthly_boxes(data_dir, out):
             with xr.open_dataset(f) as m, xr.open_dataset(era[month]) as e:
                 region = dict(lat=slice(-60, 60))
                 m, e = m.sel(region).load(), ad.add_factors(e.sel(region).load())
-            ocean = np.isfinite(e.sst).any("time")
+            ocean = np.isfinite(e.sst).any("time") & sea
             warm = (m.ctt > 268) & ocean          # liquid-topped scenes
             d = xr.Dataset({"ln_nd": np.log(droplet_number(m.cot_1l, m.re_1l)), "ln_lwp": np.log(m.lwp_1l.where(m.lwp_1l > 0))})
             d = d.where(warm & np.isfinite(d.ln_nd))
@@ -226,7 +230,7 @@ def lon_of_lane(lat):
 
 def test_china(data_dir, out):
     era5 = ad.load(data_dir, "era5_monthly", ["sst"])
-    ocean = np.isfinite(era5.sst).mean("time") > 0.9
+    ocean = np.isfinite(era5.sst).all("time")  # the two ERA5 sources differ at some coasts
     clara = ad.load(data_dir, "clara", ["nd", "lwp", "cf_low"])
     box = ad.box_mean(clara, *NW_PACIFIC, ocean).to_dataframe()
     y = pd.DataFrame({"ln_nd": np.log(ad.annual(box.nd)), "ln_lwp": np.log(ad.annual(box.lwp)),
